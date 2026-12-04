@@ -1,0 +1,26 @@
+services:
+  app:
+    build: .
+    environment:
+      XIANZHI_CLASSROOM_MODE: "1"
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      STREAMLIT_BROWSER_SERVER_ADDRESS: ${XIANZHI_DOMAIN:?Set XIANZHI_DOMAIN in .env}
+      STREAMLIT_SERVER_MAX_UPLOAD_SIZE: "5"
+      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      XIANZHI_DOMAIN: ${XIANZHI_DOMAIN:?Set XIANZHI_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

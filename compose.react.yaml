@@ -1,0 +1,9 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.react
+      args:
+        PIP_INDEX_URL: ${XIANZHI_PIP_INDEX_URL:-https://pypi.org/simple}
+    environment:
+      XIANZHI_CLASSROOM_MODE: "1"

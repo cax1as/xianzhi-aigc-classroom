@@ -1,0 +1,7 @@
+*
+!requirements-react.txt
+!kitchen.py
+!kitchen_api.py
+!web/
+!web/dist/
+!web/dist/**

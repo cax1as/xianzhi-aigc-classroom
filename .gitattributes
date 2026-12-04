@@ -1,0 +1,7 @@
+web/dist/** -text
+*.cmd text eol=crlf
+*.pptx binary
+*.webp binary
+*.jpg binary
+*.png binary
+*.mp4 binary

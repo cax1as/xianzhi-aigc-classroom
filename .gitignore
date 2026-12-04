@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key
+.venv/
+__pycache__/
+*.py[cod]
+node_modules/
+~$*
+.DS_Store
