@@ -362,9 +362,18 @@ input[type=radio], input[type=checkbox] { accent-color: var(--accent); }
 .intake-checklist .field-label { margin-top: 28px; }
 .intake-upload .fill { margin-top: 13px; }
 .intake-actions { margin-top: 22px; }
-.carryover { color: var(--muted); margin-top: 19px; font-size: .87rem; }
-.carryover p { margin-bottom: 11px; }
-.carryover label { display: inline-flex; gap: 6px; align-items: center; margin: 0 10px 7px 0; }
+.intake-checklist textarea {
+  width: 100%; resize: vertical; min-height: 64px; padding: 10px 12px; font: inherit;
+  color: var(--ink); border: 1px solid #cdbea5; border-radius: 4px; background: #fffdf7;
+}
+.intake-comparison { display: grid; gap: 15px; margin-top: 15px; overflow-wrap: anywhere; }
+.freshness-choice { min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 5px; }
+.freshness-choice legend { width: auto; padding: 0 4px; margin: 0; }
+.freshness-choice small { display: block; color: var(--muted); margin-bottom: 6px; }
+.freshness-choice label, .restore-items button { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.freshness-choice label { margin: 2px 12px 2px 0; min-height: 34px; }
+.restore-items { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.restore-items button { background: #fffdf7; color: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 6px 10px; }
 .dropzone {
   position: relative;
   isolation: isolate;

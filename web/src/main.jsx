@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AlertCircle, Camera, ChefHat, Check, Image, Leaf, LoaderCircle, PackageOpen, Plus, ScanLine, Sparkles, Trash2, UploadCloud, X } from 'lucide-react';
+import { AlertCircle, Camera, ChefHat, Check, Image, Leaf, LoaderCircle, PackageOpen, Plus, ScanLine, Sparkles, Trash2, UploadCloud } from 'lucide-react';
 import { Home } from './home.jsx';
 import pantryPhoto from './art/pantry.webp';
 import tablePhoto from './art/table.webp';
@@ -12,15 +12,17 @@ const pages = [
 ];
 
 const modes = [
-  ['simple', '快手家常', '少步骤，尽快开饭'],
-  ['strict', '只用现有食材', '优先用掉冰箱里的存货'],
-  ['creative', '试试新搭配', '允许搭配少量常见配菜'],
+  ['creative', '模糊匹配（灵感模式）', '以库存为主，可加入少量辅助配菜'],
+  ['strict', '严格匹配（生存模式）', '只用库存食材和基础调料'],
+  ['simple', '极速模式（简单快速）', '利用现有食材，尽量减少步骤和耗时'],
 ];
 
 async function readResponse(response, binary = false) {
   if (response.ok) return binary ? response.blob() : response.json();
   const body = await response.json().catch(() => ({}));
-  throw new Error(body.error || '暂时无法完成此操作，请稍后再试。');
+  const error = new Error(body.error || '暂时无法完成此操作，请稍后再试。');
+  error.status = response.status;
+  throw error;
 }
 
 async function request(session, url, { method = 'GET', json, body, signal, binary = false } = {}) {
@@ -64,16 +66,25 @@ const splitNames = text => text.split(/[,，、;；\n]+/).map(name => name.trim(
 function Intake({ session, inventory, aiEnabled, saveInventory, go }) {
   const [photo, setPhoto] = useState(null);
   const [preview, setPreview] = useState('');
-  const [names, setNames] = useState([]);
-  const [entry, setEntry] = useState('');
-  const [newItems, setNewItems] = useState([]);
+  const [draft, setDraft] = useState('');
+  const [restocked, setRestocked] = useState([]);
+  const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef(null);
-  const input = useRef(null);
-  const current = inventory.map(item => item.name);
+  const names = [...new Set(splitNames(draft))];
+  const overlapping = inventory.filter(item => names.includes(item.name));
+  const missing = inventory.filter(item => !names.includes(item.name));
+  const added = names.filter(name => !inventory.some(item => item.name === name));
+
+  function editDraft(value) {
+    setDraft(value);
+    setRestocked(previous => previous.filter(name => splitNames(value).includes(name)));
+    setReviewing(true);
+    setSaved(false);
+  }
 
   useEffect(() => {
     if (!photo) { setPreview(''); return undefined; }
@@ -94,35 +105,31 @@ function Intake({ session, inventory, aiEnabled, saveInventory, go }) {
       return;
     }
     setSaved(false);
+    setDraft(''); setRestocked([]); setReviewing(false);
     setPhoto(file);
-  }
-
-  function addEntry() {
-    setNames(previous => [...new Set([...previous, ...splitNames(entry)])]);
-    setEntry('');
-    setSaved(false);
-    input.current?.focus();
   }
 
   async function identify() {
     setBusy('vision'); setError(''); setSaved(false);
     try {
       const result = await request(session, '/api/recognize', { method: 'POST', body: photo });
-      setNames(result.names);
-      setNewItems([]);
+      editDraft(result.names.join('、'));
+      setRestocked([]);
       if (!result.names.length) setError('这张照片里没有识别到食材，可以换张照片或手动添加。');
     } catch (err) { setError(err.message); }
     finally { setBusy(''); }
   }
 
   async function save() {
-    const final = [...new Set([...names, ...splitNames(entry)])];
-    if (!final.length) return;
+    if (!names.length) return;
     setBusy('save'); setError('');
     try {
-      await saveInventory(final, current.filter(name => !newItems.includes(name)));
-      setNames(final); setEntry(''); setNewItems([]); setSaved(true);
-    } catch (err) { setError(err.message); }
+      await saveInventory(names, overlapping.filter(item => !restocked.includes(item.name)).map(item => item.name));
+      setDraft(names.join('、')); setRestocked([]); setReviewing(false); setSaved(true);
+    } catch (err) {
+      if (err.status === 409) setRestocked([]);
+      setError(err.message);
+    }
     finally { setBusy(''); }
   }
 
@@ -148,24 +155,30 @@ function Intake({ session, inventory, aiEnabled, saveInventory, go }) {
         </> : <p className="muted">配置智谱 API Key 后可识别照片。现在也能手动录入食材。</p>}
       </section>
       <section className="panel intake-panel intake-checklist">
-        <h2>核对食材</h2><p className="muted">确认后，这份清单将替换当前库存。</p>
-        <div className="ingredient-list" aria-label="待入库食材">
-          {names.map(name => <span className="ingredient-chip" key={name}>{name}<button onClick={() => { setNames(names.filter(item => item !== name)); setSaved(false); }} aria-label={`移除${name}`}><X size={14} /></button></span>)}
-        </div>
-        <label className="field-label" htmlFor="ingredient-entry">手动添加</label>
-        <div className="inline-field">
-          <input id="ingredient-entry" ref={input} value={entry} placeholder="番茄、鸡蛋、青椒" onChange={event => { setEntry(event.target.value); setSaved(false); }} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addEntry(); } }} />
-          <button className="button icon-button" aria-label="添加食材" onClick={addEntry} disabled={!entry.trim()}><Plus size={20} /></button>
-        </div>
-        {names.some(name => current.includes(name)) && !saved && <div className="carryover">
-          <p>同名食材默认沿用原入库时间。刚补货的可以勾选。</p>
-          {names.filter(name => current.includes(name)).map(name => <label key={name}>
-            <input type="checkbox" checked={newItems.includes(name)} onChange={event => setNewItems(event.target.checked ? [...newItems, name] : newItems.filter(item => item !== name))} />{name}是新买的
-          </label>)}
+        <h2>核对食材</h2>
+        <p className="muted" id="inventory-review-help">可以直接改正名称、删除误认或补上遗漏，用逗号或换行分隔。确认后按这份清单更新库存。</p>
+        <label className="field-label" htmlFor="ingredient-entry">本次食材清单</label>
+        <textarea id="ingredient-entry" aria-describedby="inventory-review-help" rows={2} disabled={!!busy} value={draft}
+          placeholder="番茄、鸡蛋、青椒" onChange={event => editDraft(event.target.value)} />
+        {!reviewing && !saved && inventory.length > 0 && <p className="muted">已有库存：{inventory.map(item => item.name).join('、')}</p>}
+        {reviewing && <div className="intake-comparison">
+          {added.length > 0 && <p><strong>新增入库</strong>　{added.join('、')}</p>}
+          {overlapping.map(item => <fieldset className="freshness-choice" key={item.name} disabled={!!busy}>
+            <legend>{item.name} · 与库存重合</legend>
+            <small>原入库时间 {item.date} · 预估鲜度 {item.score} 分</small>
+            <label><input type="radio" name={`fresh-${item.id}`} checked={!restocked.includes(item.name)}
+              onChange={() => setRestocked(previous => previous.filter(name => name !== item.name))} />之前剩下的（沿用旧鲜度）</label>
+            <label><input type="radio" name={`fresh-${item.id}`} checked={restocked.includes(item.name)}
+              onChange={() => setRestocked(previous => [...previous, item.name])} />刚买补货的（重置鲜度）</label>
+          </fieldset>)}
+          {missing.length > 0 && <div><strong>本次未列入</strong><p className="muted">若是漏识别，点食材补回；其余将在确认时移出库存。</p>
+            <div className="restore-items">{missing.map(item => <button type="button" key={item.name} disabled={!!busy}
+              aria-label={`补回${item.name}`} onClick={() => editDraft([...names, item.name].join('、'))}><Plus size={14} />{item.name}</button>)}</div>
+          </div>}
         </div>}
         <Status message={saved ? '已保存最新库存。' : ''} />
         <div className="actions intake-actions">
-          <button className="button primary" onClick={save} disabled={(!names.length && !entry.trim()) || !!busy || saved}>{busy === 'save' ? <Busy>保存中</Busy> : <><Check size={19} />确认入库</>}</button>
+          <button className="button primary" onClick={save} disabled={!names.length || !!busy || saved}>{busy === 'save' ? <Busy>保存中</Busy> : <><Check size={19} />确认入库</>}</button>
           {saved && <button className="button quiet" onClick={() => go('recipes')}><ChefHat size={18} />生成菜谱</button>}
         </div>
       </section>
@@ -219,7 +232,7 @@ function Stock({ inventory, saveInventory, go, classroom }) {
 }
 
 function Recipes({ inventory, aiEnabled, go, recipes, images, makeRecipes, makeImage, progress, error }) {
-  const [mode, setMode] = useState('simple');
+  const [mode, setMode] = useState('creative');
   const [preference, setPreference] = useState('');
   const [selected, setSelected] = useState(0);
   const recipe = recipes[selected] || recipes[0];
@@ -312,7 +325,18 @@ function App() {
   }
 
   async function saveInventory(names, keep) {
-    const result = await request(session.session, '/api/inventory', { method: 'PUT', json: { names, keep } });
+    let result;
+    try {
+      result = await request(session.session, '/api/inventory', {
+        method: 'PUT', json: { names, keep, expected_ids: inventory.map(item => item.id) },
+      });
+    } catch (err) {
+      if (err.status === 409) {
+        const latest = await request(session.session, '/api/inventory');
+        setInventory(latest.inventory);
+      }
+      throw err;
+    }
     generation.current += 1;
     setInventory(result.inventory); setRecipes([]); setRecipeError(''); setRecipeProgress(null); resetImages();
   }

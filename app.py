@@ -1,6 +1,7 @@
 import streamlit as st
 import base64
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import closing
@@ -80,7 +81,7 @@ def replace_inventory(records):
 def calculate_freshness(added_date_str):
     try:
         added_time = datetime.strptime(added_date_str, "%Y-%m-%d %H:%M")
-        delta = datetime.now() - added_time
+        delta = datetime.now().replace(second=0, microsecond=0) - added_time
         days_passed = delta.total_seconds() / (24 * 3600)
         score = int(100 - (days_passed / 5) * 100)
         return max(0, min(100, score))  # 控制在 0-100 之间
@@ -155,22 +156,37 @@ elif menu == "拍照入库":
                     final_items = [i.strip() for i in cleaned_text.split(",") if i.strip()]
 
                     st.session_state.ingredient_input = ",".join(final_items)
+                    for key in list(st.session_state):
+                        if key.startswith("freshness_choice_"):
+                            del st.session_state[key]
                 except Exception as e:
                     st.error(f"识别失败：{e}")
 
-    edited_items = st.text_input("核对或手动录入食材，用逗号分隔", key="ingredient_input", placeholder="番茄，鸡蛋，青椒")
-    final_items = list(dict.fromkeys(name.strip() for name in edited_items.replace("，", ",").split(",") if name.strip()))
+    current_inventory = {item["name"]: item for item in get_inventory()}
+    if current_inventory:
+        st.caption("已有库存：" + "、".join(current_inventory))
+    edited_items = st.text_input("核对本次清单：改正名称、删除误认或补上遗漏", key="ingredient_input", placeholder="番茄，鸡蛋，青椒")
+    final_items = list(dict.fromkeys(name.strip() for name in re.split(r"[,，、;；\n]+", edited_items) if name.strip()))
     if final_items:
-        current_dates = {item["name"]: item["date"] for item in get_inventory()}
-        overlapping_items = [name for name in final_items if name in current_dates]
-        existing_items = []
-        if overlapping_items:
-            existing_items = st.multiselect("沿用原入库时间的食材", overlapping_items, default=overlapping_items)
+        existing_items = set()
+        for name in final_items:
+            if name in current_inventory:
+                item = current_inventory[name]
+                choice = st.radio(
+                    f"{name} · 与库存重合（原入库时间 {item['date']}，预估鲜度 {calculate_freshness(item['date'])} 分）",
+                    ["之前剩下的（沿用旧鲜度）", "刚买补货的（重置鲜度）"],
+                    key=f"freshness_choice_{item['id']}",
+                )
+                if choice == "之前剩下的（沿用旧鲜度）":
+                    existing_items.add(name)
+        missing = [name for name in current_inventory if name not in final_items]
+        if missing:
+            st.caption("本次未列入：" + "、".join(missing) + "。若是遗漏，请补回到清单；其余将在确认时移出库存。")
 
         if st.button("✅ 确认入库并替换现有清单"):
             now_date = datetime.now().strftime("%Y-%m-%d %H:%M")
             records = [
-                (str(uuid.uuid4()), name, current_dates[name] if name in existing_items else now_date, "5天", "good")
+                (str(uuid.uuid4()), name, current_inventory[name]["date"] if name in existing_items else now_date, "5天", "good")
                 for name in final_items
             ]
             replace_inventory(records)
@@ -222,15 +238,15 @@ elif menu == "AI 大厨推荐":
         st.text(f"当前可用食材：{inv_str}")
 
         st.write("---")
-        mode = st.selectbox("推荐模式", ["模糊匹配 (灵感模式)", "严格匹配 (生存模式)", "极速模式 (简单快速)"])
+        mode = st.selectbox("推荐模式", ["模糊匹配（灵感模式）", "严格匹配（生存模式）", "极速模式（简单快速）"])
         user_demand = st.text_input("有什么特殊要求？(如：想吃酸辣的、减脂、不用火)")
 
         if st.button("🪄 生成 3 套推荐方案"):
             with st.spinner("大厨正在构思方案..."):
                 mode_prompts = {
-                    "模糊匹配 (灵感模式)": "可以基于现有食材发挥，允许加入少量外部辅助配菜，提供高水平、有创意的做饭思路。",
-                    "严格匹配 (生存模式)": "仅允许使用现有食材和基础调料，严禁加入任何外部食材，目标是清空库存。",
-                    "极速模式 (简单快速)": "利用现有食材，提供步骤最简、时间最短的烹饪方案，越快越好。"
+                    "模糊匹配（灵感模式）": "可以基于现有食材发挥，允许加入少量外部辅助配菜，提供高水平、有创意的做饭思路。",
+                    "严格匹配（生存模式）": "仅允许使用现有食材和基础调料，严禁加入任何外部食材，目标是清空库存。",
+                    "极速模式（简单快速）": "利用现有食材，提供步骤最简、时间最短的烹饪方案，越快越好。"
                 }
                 final_prompt = f"""我的食材：{inv_str}。\n模式要求：{mode_prompts[mode]}。\n用户额外要求：{user_demand if user_demand else "无"}。\n请提供3道不同的菜谱。每道菜请严格按以下格式输出，不要有其他废话：\n菜名：[名字]\n理由：[推荐理由]\n做法：[简述步骤]\n---"""
                 try:

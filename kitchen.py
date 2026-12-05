@@ -20,13 +20,19 @@ def read_inventory(database: Path) -> list[dict]:
     return [{"id": item_id, "name": name, "date": date} for item_id, name, date in rows]
 
 
-def write_inventory(database: Path, records: list[dict]):
+def write_inventory(database: Path, records: list[dict], expected_ids=None):
     with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if expected_ids is not None:
+            current_ids = {row[0] for row in conn.execute("SELECT id FROM inventory")}
+            if current_ids != expected_ids:
+                return False
         conn.execute("DELETE FROM inventory")
         conn.executemany(
             "INSERT INTO inventory (id, name, added_date, expiry, status) VALUES (?, ?, ?, '5天', 'good')",
             [(record["id"], record["name"], record["date"]) for record in records],
         )
+        return True
 
 
 def freshness(added_at: str) -> int:
@@ -34,7 +40,7 @@ def freshness(added_at: str) -> int:
         added = datetime.strptime(added_at, "%Y-%m-%d %H:%M")
     except (TypeError, ValueError):
         return 100
-    age = (datetime.now() - added).total_seconds()
+    age = (datetime.now().replace(second=0, microsecond=0) - added).total_seconds()
     return max(0, min(100, int(100 - age * 100 / (5 * 86400))))
 
 
