@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { AlertCircle, Camera, ChefHat, Check, Image, Leaf, LoaderCircle, PackageOpen, Plus, ScanLine, Sparkles, Trash2, UploadCloud } from 'lucide-react';
+import { AlertCircle, Camera, ChefHat, Check, Leaf, LoaderCircle, PackageOpen, Plus, ScanLine, Sparkles, Trash2, UploadCloud } from 'lucide-react';
 import { Home } from './home.jsx';
 import pantryPhoto from './art/pantry.webp';
 import tablePhoto from './art/table.webp';
@@ -17,15 +17,15 @@ const modes = [
   ['simple', '极速模式（简单快速）', '利用现有食材，尽量减少步骤和耗时'],
 ];
 
-async function readResponse(response, binary = false) {
-  if (response.ok) return binary ? response.blob() : response.json();
+async function readResponse(response) {
+  if (response.ok) return response.json();
   const body = await response.json().catch(() => ({}));
   const error = new Error(body.error || '暂时无法完成此操作，请稍后再试。');
   error.status = response.status;
   throw error;
 }
 
-async function request(session, url, { method = 'GET', json, body, signal, binary = false } = {}) {
+async function request(session, url, { method = 'GET', json, body } = {}) {
   const headers = { 'X-Xianzhi-Session': session };
   if (json !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -33,7 +33,7 @@ async function request(session, url, { method = 'GET', json, body, signal, binar
   } else if (body?.type) {
     headers['Content-Type'] = body.type;
   }
-  return readResponse(await fetch(url, { method, headers, body, signal }), binary);
+  return readResponse(await fetch(url, { method, headers, body }));
 }
 
 function Status({ message, error = false }) {
@@ -231,12 +231,11 @@ function Stock({ inventory, saveInventory, go, classroom }) {
   </main>;
 }
 
-function Recipes({ inventory, aiEnabled, go, recipes, images, makeRecipes, makeImage, progress, error }) {
+function Recipes({ inventory, aiEnabled, go, recipes, makeRecipes, generating, error }) {
   const [mode, setMode] = useState('creative');
   const [preference, setPreference] = useState('');
   const [selected, setSelected] = useState(0);
   const recipe = recipes[selected] || recipes[0];
-  const visibleImage = recipe && images[recipe.id];
   const steps = recipe?.steps.flatMap(step => step.split(/(?:^|[；;]\s*)[0-9０-９]{1,2}[.．、)）](?![0-9０-９])\s*/u)
     .map(part => part.trim()).filter(Boolean));
   return <main className="inner recipes-page page-enter">
@@ -244,7 +243,7 @@ function Recipes({ inventory, aiEnabled, go, recipes, images, makeRecipes, makeI
     <div className="recipe-workbench">
       <div className="recipe-table">
         <img src={tablePhoto} alt="" />
-        <PageTitle title="AI 菜谱" description="根据库存和口味推荐菜谱，先为第一道菜配图。" icon={ChefHat} />
+        <PageTitle title="AI 菜谱" description="根据库存食材和口味，推荐三道家常菜。" icon={ChefHat} />
       </div>
       {!inventory.length ? <Empty go={go} message="先录入食材，AI 就能按你的清单推荐菜谱。" /> :
         <form className="panel recipe-form" onSubmit={event => { event.preventDefault(); setSelected(0); makeRecipes(mode, preference); }}>
@@ -258,11 +257,7 @@ function Recipes({ inventory, aiEnabled, go, recipes, images, makeRecipes, makeI
           <label className="field-label" htmlFor="preference">口味或时间要求（选填）</label>
           <input id="preference" value={preference} maxLength={160} placeholder="少油，15 分钟内，想吃酸辣口" onChange={event => setPreference(event.target.value)} />
           {!aiEnabled && <p className="muted">配置智谱 API Key 后可使用菜谱生成。</p>}
-          <button className="button primary" type="submit" disabled={progress !== null || !aiEnabled}>{progress ? <Busy>生成中</Busy> : <><Sparkles size={19} />生成菜谱和配图</>}</button>
-          {progress && <div className="recipe-progress" role="status">
-            <p>{progress === 'image' ? '正在生成第一道菜的配图。' : '正在整理菜谱。'}</p>
-            <progress aria-label="菜谱生成进度" />
-          </div>}
+          <button className="button primary" type="submit" disabled={generating || !aiEnabled}>{generating ? <Busy>正在生成菜谱</Busy> : <><Sparkles size={19} />生成菜谱</>}</button>
         </form>}
     </div>
     {recipe && <section className="results" aria-label="AI 生成的菜谱">
@@ -271,15 +266,6 @@ function Recipes({ inventory, aiEnabled, go, recipes, images, makeRecipes, makeI
         {recipes.map((item, i) => <button className={item.id === recipe.id ? 'active' : ''} aria-pressed={item.id === recipe.id} key={item.id} onClick={() => setSelected(i)}>{item.title}</button>)}
       </div>
       <article className="recipe-detail panel" key={recipe.id}>
-        <div className="recipe-art">
-          {visibleImage?.url ? <><img src={visibleImage.url} alt={`AI 生成的${recipe.title}配图`} /><span className="image-caption"><Sparkles size={14} />AI 生成配图</span></> : <div className="image-placeholder">
-            {visibleImage?.loading ? <><LoaderCircle className="spin" size={30} strokeWidth={1.6} /><p role="status">正在生成配图</p></> : <>
-              <Image size={30} strokeWidth={1.5} />
-              {visibleImage?.error && <p role="status">{visibleImage.error}</p>}
-              <button className="button quiet" onClick={() => makeImage(recipe.id)}>{visibleImage?.error ? '重试配图' : '生成配图'}</button>
-            </>}
-          </div>}
-        </div>
         <div className="recipe-copy">
           <h3>{recipe.title}</h3>{recipe.reason && <p>{recipe.reason}</p>}
           <h4>做法</h4><ol>{steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
@@ -294,13 +280,10 @@ function App() {
   const [session, setSession] = useState(null);
   const [inventory, setInventory] = useState([]);
   const [recipes, setRecipes] = useState([]);
-  const [images, setImages] = useState({});
-  const [recipeProgress, setRecipeProgress] = useState(null);
+  const [generating, setGenerating] = useState(false);
   const [recipeError, setRecipeError] = useState('');
   const [bootError, setBootError] = useState('');
   const generation = useRef(0);
-  const imageRequests = useRef(new Map());
-  const objectUrls = useRef(new Set());
 
   function boot() {
     setBootError('');
@@ -314,14 +297,6 @@ function App() {
   function go(target) {
     setPage(target);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }
-
-  function resetImages() {
-    for (const controller of imageRequests.current.values()) controller.abort();
-    imageRequests.current.clear();
-    for (const url of objectUrls.current) URL.revokeObjectURL(url);
-    objectUrls.current.clear();
-    setImages({});
   }
 
   async function saveInventory(names, keep) {
@@ -338,50 +313,18 @@ function App() {
       throw err;
     }
     generation.current += 1;
-    setInventory(result.inventory); setRecipes([]); setRecipeError(''); setRecipeProgress(null); resetImages();
-  }
-
-  async function makeImage(id, batch = generation.current) {
-    if (imageRequests.current.has(id)) return;
-    const controller = new AbortController();
-    imageRequests.current.set(id, controller);
-    setImages(previous => ({ ...previous, [id]: { loading: true } }));
-    let url;
-    try {
-      const image = await request(session.session, `/api/recipes/${id}/image`, { method: 'POST', signal: controller.signal, binary: true });
-      if (batch !== generation.current) return;
-      url = URL.createObjectURL(image);
-      objectUrls.current.add(url);
-      const preview = new window.Image();
-      preview.src = url;
-      await preview.decode().catch(() => { throw new Error('生成的配图无法显示，请重试。'); });
-      if (batch !== generation.current) return;
-      setImages(previous => ({ ...previous, [id]: { url } }));
-    } catch (err) {
-      if (url) {
-        URL.revokeObjectURL(url);
-        objectUrls.current.delete(url);
-      }
-      if (err.name !== 'AbortError' && batch === generation.current) setImages(previous => ({ ...previous, [id]: { error: err.message } }));
-    } finally { imageRequests.current.delete(id); }
+    setInventory(result.inventory); setRecipes([]); setRecipeError(''); setGenerating(false);
   }
 
   async function makeRecipes(mode, preference) {
-    if (recipeProgress) return;
+    if (generating) return;
     const batch = ++generation.current;
-    resetImages();
-    setRecipes([]); setRecipeError(''); setRecipeProgress('recipe');
+    setRecipes([]); setRecipeError(''); setGenerating(true);
     try {
       const result = await request(session.session, '/api/recipes', { method: 'POST', json: { mode, preference } });
-      if (batch !== generation.current) return;
-      const first = result.recipes[0];
-      if (first) {
-        setRecipeProgress('image');
-        await makeImage(first.id, batch);
-      }
       if (batch === generation.current) setRecipes(result.recipes);
     } catch (err) { if (batch === generation.current) setRecipeError(err.message); }
-    finally { if (batch === generation.current) setRecipeProgress(null); }
+    finally { if (batch === generation.current) setGenerating(false); }
   }
 
   const home = page === 'home';
@@ -396,7 +339,7 @@ function App() {
       {page !== 'home' && !session && <div className="loading"><Busy>连接厨房中</Busy></div>}
       {session && page === 'intake' && <Intake session={session.session} inventory={inventory} aiEnabled={session.ai_enabled} saveInventory={saveInventory} go={go} />}
       {session && page === 'stock' && <Stock inventory={inventory} saveInventory={saveInventory} go={go} classroom={session.classroom} />}
-      {session && page === 'recipes' && <Recipes inventory={inventory} aiEnabled={session.ai_enabled} go={go} recipes={recipes} images={images} makeRecipes={makeRecipes} makeImage={makeImage} progress={recipeProgress} error={recipeError} />}
+      {session && page === 'recipes' && <Recipes inventory={inventory} aiEnabled={session.ai_enabled} go={go} recipes={recipes} makeRecipes={makeRecipes} generating={generating} error={recipeError} />}
       {bootError && <div className="boot-error"><Status message={bootError} error /><button className="button quiet" onClick={boot}>重新连接</button></div>}
       {!home && session?.classroom && <footer className="footer">课堂体验的库存仅保留在当前会话</footer>}
     </div>

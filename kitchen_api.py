@@ -4,21 +4,18 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from io import BytesIO
-import logging
 import os
 from pathlib import Path
 from secrets import token_urlsafe
 from time import monotonic
 import tomllib
-from urllib.parse import urlparse
 from uuid import uuid4
 
-import httpx
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from zhipuai import ZhipuAI
@@ -30,11 +27,9 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web" / "dist"
 DATABASE = ROOT / "fridge.db"
 CLASSROOM = os.getenv("XIANZHI_CLASSROOM_MODE") == "1"
-IMAGE_MODEL = "glm-image"
 IMAGE_LIMIT = 5 * 1024 * 1024
 SESSION_TTL = 3 * 60 * 60
 MAX_SESSIONS = 160
-LOGGER = logging.getLogger("uvicorn.error")
 MODES = {
     "creative": "可以基于现有食材发挥，允许加入少量外部辅助配菜，提供高水平、有创意的做饭思路。",
     "strict": "仅允许使用现有食材和基础调料，严禁加入任何外部食材，目标是清空库存。",
@@ -46,7 +41,6 @@ MODES = {
 class Visitor:
     seen: float = field(default_factory=monotonic)
     inventory: list = field(default_factory=list)
-    recipes: dict = field(default_factory=dict)
 
 
 def load_key():
@@ -65,14 +59,11 @@ async def lifespan(app):
     app.state.key = load_key()
     app.state.client = ZhipuAI(api_key=app.state.key, max_retries=0, timeout=45.0) if app.state.key else None
     app.state.visitors = OrderedDict()
-    app.state.image_slots = asyncio.Semaphore(1)
     app.state.vision_slot = asyncio.Semaphore(1)
     app.state.text_slot = asyncio.Semaphore(1)
     if not CLASSROOM:
         await run_in_threadpool(init_inventory, DATABASE)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10), follow_redirects=False) as http:
-        app.state.http = http
-        yield
+    yield
 
 
 async def old_inventory(visitor):
@@ -150,7 +141,6 @@ async def inventory_endpoint(request):
     else:
         if not await run_in_threadpool(write_inventory, DATABASE, records, observed):
             raise HTTPException(409, conflict)
-    visitor.recipes = {}
     return JSONResponse({"inventory": with_scores(records)})
 
 
@@ -221,79 +211,7 @@ async def recipes_endpoint(request):
     recipes = [{**recipe, "id": uuid4().hex} for recipe in parse_recipes(text)]
     if not recipes:
         raise HTTPException(502, "菜谱格式异常，请再生成一次。")
-    visitor.recipes = {
-        recipe["id"]: {"recipe": recipe, "ingredients": names, "task": None, "image": None}
-        for recipe in recipes
-    }
     return JSONResponse({"recipes": recipes})
-
-
-def optimize_recipe_image(body):
-    with Image.open(BytesIO(body)) as source:
-        if source.width * source.height > 16_000_000:
-            raise ValueError("Large image")
-        image = ImageOps.exif_transpose(source).convert("RGB")
-        image.thumbnail((920, 920))
-        buffer = BytesIO()
-        image.save(buffer, format="WEBP", quality=84)
-        return buffer.getvalue()
-
-
-async def generate_image(app, entry):
-    recipe = entry["recipe"]
-    wording = recipe["title"] + " ".join(recipe["steps"])
-    matching = [name for name in entry["ingredients"] if name in wording]
-    ingredients = "，画面中的主要食材为" + "、".join(matching[:8]) if matching else ""
-    prompt = (
-        f"真实的中式家常菜美食摄影，唯一主菜为《{recipe['title']}》{ingredients}。"
-        "干净的餐盘和自然暖色侧光，温暖精致，食物位于画面中部。从 45 度拍摄。"
-        "不要额外配菜、拼盘、文字、水印、人物或装饰边框。"
-    )
-    async with app.state.image_slots:
-        http = app.state.http
-        result = await http.post(
-            "https://open.bigmodel.cn/api/paas/v4/images/generations",
-            headers={"Authorization": f"Bearer {app.state.key}"},
-            json={"model": IMAGE_MODEL, "size": "1280x896", "prompt": prompt},
-        )
-        result.raise_for_status()
-        url = result.json()["data"][0]["url"]
-        parsed = urlparse(url)
-        host = parsed.hostname or ""
-        if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port not in {None, 443}:
-            raise ValueError("Unexpected image delivery URL")
-        provider_storage = host.endswith(".ufileos.com") and host.split(".", 1)[0].startswith("maas-watermark-")
-        if not provider_storage and not host.endswith((".bigmodel.cn", ".myqcloud.com", ".zhipuai.cn", ".bigmodel.com")):
-            raise ValueError("Unexpected image delivery host")
-        image = bytearray()
-        async with http.stream("GET", url) as response:
-            response.raise_for_status()
-            async for part in response.aiter_bytes():
-                image.extend(part)
-                if len(image) > 12 * 1024 * 1024:
-                    raise ValueError("Large image")
-        entry["image"] = await run_in_threadpool(optimize_recipe_image, image)
-        return entry["image"]
-
-
-async def recipe_image(request):
-    visitor = visitor_for(request)
-    require_client(request)
-    entry = visitor.recipes.get(request.path_params["recipe_id"])
-    if entry is None:
-        raise HTTPException(404, "这道菜已不在当前会话的菜谱里。")
-    if entry["image"] is None:
-        if entry["task"] is None or entry["task"].done():
-            entry["task"] = asyncio.create_task(generate_image(request.app, entry))
-            entry["task"].add_done_callback(lambda task: None if task.cancelled() else task.exception())
-        try:
-            await asyncio.shield(entry["task"])
-        except Exception as exc:
-            status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
-            LOGGER.warning("Recipe image unavailable (%s, upstream status %s)", type(exc).__name__, status)
-            message = "生图服务暂时繁忙，可稍后重试。" if status == 429 else "配图生成失败，可稍后重试。"
-            raise HTTPException(502, message) from exc
-    return Response(entry["image"], media_type="image/webp", headers={"Cache-Control": "private, no-store"})
 
 
 async def home(_request):
@@ -317,7 +235,6 @@ app = Starlette(
         Route("/api/inventory", inventory_endpoint, methods=["GET", "PUT"]),
         Route("/api/recognize", recognize, methods=["POST"]),
         Route("/api/recipes", recipes_endpoint, methods=["POST"]),
-        Route("/api/recipes/{recipe_id}/image", recipe_image, methods=["POST"]),
         Mount("/assets", StaticFiles(directory=WEB / "assets", check_dir=False)),
     ],
 )
